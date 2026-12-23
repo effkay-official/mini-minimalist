@@ -1,0 +1,411 @@
+// FinTrack API - Prisma schema
+//
+// Conventions used throughout:
+//   - Every model has a cuid() string primary key (URL-safe, generated client-side).
+//   - Money fields are Decimal (PostgreSQL NUMERIC). NEVER use JS floats for money.
+//   - userId is denormalized onto financial records so ownership checks and
+//     user-scoped queries never require extra joins.
+//   - onDelete: Cascade removes children with their owner; Restrict protects
+//     historical records from being casually destroyed.
+
+// prisma-client-js (maintenance mode in v7) is used instead of the new
+// prisma-client generator because this project is plain JavaScript: the new
+// generator emits TypeScript only, which would force a TS build step.
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================================
+// Enums
+// ============================================================
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum AccountType {
+  BANK
+  CASH
+  WALLET
+  SAVINGS
+  CREDIT_CARD
+  OTHER
+}
+
+enum TransactionType {
+  INCOME
+  EXPENSE
+  TRANSFER
+}
+
+enum CategoryKind {
+  INCOME
+  EXPENSE
+}
+
+enum BudgetPeriod {
+  DAILY
+  WEEKLY
+  MONTHLY
+  YEARLY
+}
+
+enum RecurringType {
+  INCOME
+  EXPENSE
+}
+
+enum RecurringFrequency {
+  DAILY
+  WEEKLY
+  MONTHLY
+  YEARLY
+}
+
+enum NotificationType {
+  BUDGET_WARNING
+  BUDGET_EXCEEDED
+  PAYMENT_DUE
+  DEBT_CREATED
+  DEBT_SETTLED
+  SECURITY_ALERT
+  GENERAL
+}
+
+enum DebtType {
+  YOU_OWE
+  THEY_OWE_YOU
+}
+
+enum DebtStatus {
+  PENDING
+  PARTIALLY_PAID
+  PAID
+  CANCELLED
+}
+
+enum SplitParticipantStatus {
+  PENDING
+  PARTIALLY_PAID
+  PAID
+}
+
+// ============================================================
+// Users & authentication
+// ============================================================
+
+model User {
+  id              String     @id @default(cuid())
+  email           String     @unique // always normalized to lowercase
+  name            String
+  passwordHash    String // bcrypt hash - plaintext passwords never touch the DB
+  role            Role       @default(USER)
+  status          UserStatus @default(ACTIVE)
+  isEmailVerified Boolean    @default(false)
+  defaultCurrency String     @default("NGN") // ISO 4217; account-level currency overrides
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  accounts          Account[]
+  categories        Category[]
+  transactions      Transaction[]
+  budgets           Budget[]
+  recurring         RecurringTransaction[]
+  notifications     Notification[]
+  debts             Debt[]
+  refreshTokens     RefreshToken[]
+  splitGroups       ExpenseSplitGroup[]
+  splitParticipants ExpenseSplitParticipant[]
+}
+
+// Refresh token rotation: each login creates a token in a "family". When a
+// token is rotated (refreshed), the old one is revoked and a new one with the
+// same familyId is issued. If a revoked token is ever presented again, the
+// whole family is revoked - that is a stolen-token scenario.
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique // SHA-256 of the JWT; the raw token is never stored
+  familyId  String
+  expiresAt DateTime
+  revokedAt DateTime?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+  @@index([familyId])
+}
+
+// ============================================================
+// Accounts & the transaction ledger
+// ============================================================
+
+// Account.balance is a stored value that is ONLY ever changed inside the same
+// database transaction that writes its AccountEntry rows. It is never set
+// directly from client input. See Phase 6 for the concurrency strategy.
+model Account {
+  id          String      @id @default(cuid())
+  userId      String
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  type        AccountType @default(BANK)
+  currency    String      @default("NGN")
+  balance     Decimal     @default(0) @db.Decimal(18, 2)
+  description String?
+  isArchived  Boolean     @default(false) // soft delete: keeps history intact
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  // transactions: INCOME/EXPENSE (role "TransactionAccount") AND the source
+  // side of a TRANSFER (accountId). incomingTransfers covers the toAccountId role.
+  transactions      Transaction[]          @relation("TransactionAccount")
+  incomingTransfers Transaction[]          @relation("TransferTo")
+  entries           AccountEntry[]
+  recurring         RecurringTransaction[]
+
+  @@index([userId, isArchived])
+  @@index([userId, type])
+}
+
+// A Transaction is the single record of a financial event:
+//   INCOME / EXPENSE -> uses accountId (+ optional categoryId)
+//   TRANSFER         -> uses fromAccountId AND toAccountId, no category
+// Transfers are ONE row, not two, so the UI always shows one item.
+model Transaction {
+  id             String          @id @default(cuid())
+  userId         String // owner (denormalized for authz + fast queries)
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type           TransactionType
+  amount         Decimal         @db.Decimal(18, 2) // always positive; direction lives in the entries
+  currency       String          @default("NGN") // copied from the account at creation
+  description    String?
+  accountId      String? // INCOME/EXPENSE target; TRANSFER source
+  account        Account?        @relation("TransactionAccount", fields: [accountId], references: [id], onDelete: Restrict)
+  toAccountId    String? // TRANSFER destination only
+  toAccount      Account?        @relation("TransferTo", fields: [toAccountId], references: [id], onDelete: Restrict)
+  categoryId     String?
+  category       Category?       @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  occurredAt     DateTime        @default(now()) // the date the money moved (user-visible)
+  idempotencyKey String?         @unique // replayed client request -> rejected
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  entries     AccountEntry[]
+  splitGroups ExpenseSplitGroup[]
+
+  @@index([userId, occurredAt])
+  @@index([userId, type])
+  @@index([accountId, occurredAt])
+  @@index([toAccountId])
+  @@index([categoryId])
+}
+
+// The ledger. Every transaction produces signed entries:
+//   INCOME            -> +amount on the account
+//   EXPENSE           -> -amount on the account
+//   TRANSFER          -> -amount on the source, +amount on the destination
+// Account.balance is the sum of an account's entries. The unique constraint
+// (transactionId + accountId) makes it impossible to double-process a
+// transaction against the same account, even under concurrent retries.
+model AccountEntry {
+  id            String      @id @default(cuid())
+  accountId     String
+  account       Account     @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  transactionId String
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  amount        Decimal     @db.Decimal(18, 2) // signed: +money in, -money out
+  createdAt     DateTime    @default(now())
+
+  @@unique([transactionId, accountId])
+  @@index([accountId, createdAt])
+}
+
+// ============================================================
+// Categories & budgets
+// ============================================================
+
+// isSystem=false + userId=null cannot happen. System categories (isSystem=true)
+// are seeded and shared by everyone; user categories are owned per user.
+// Name uniqueness is enforced in application code (see Phase 5).
+model Category {
+  id        String       @id @default(cuid())
+  name      String
+  kind      CategoryKind // INCOME or EXPENSE; transfers have no category
+  isSystem  Boolean      @default(false)
+  userId    String?
+  user      User?        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  transactions Transaction[]
+  budgets      Budget[]
+  recurring    RecurringTransaction[]
+
+  @@index([userId])
+  @@index([kind])
+}
+
+// warningThresholdPct configurable per budget (80% and 100% notification rules
+// in Phase 8 read it from here instead of hard-coding).
+model Budget {
+  id                  String       @id @default(cuid())
+  userId              String
+  user                User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  categoryId          String
+  category            Category     @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  amount              Decimal      @db.Decimal(18, 2)
+  period              BudgetPeriod @default(MONTHLY)
+  warningThresholdPct Int          @default(80)
+  active              Boolean      @default(true)
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+
+  @@unique([userId, categoryId, period])
+  @@index([userId, period, active])
+}
+
+// ============================================================
+// Recurring transactions
+// ============================================================
+
+// A template, not a ledger record. A background job (Phase 9) reads rows where
+// active AND nextRunDate <= now(), creates a Transaction for each, and advances
+// nextRunDate using frequency. endDate stops the schedule.
+model RecurringTransaction {
+  id          String             @id @default(cuid())
+  userId      String
+  user        User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String // "Internet", "Salary", ...
+  type        RecurringType
+  amount      Decimal            @db.Decimal(18, 2)
+  accountId   String
+  account     Account            @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  categoryId  String
+  category    Category           @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  frequency   RecurringFrequency
+  nextRunDate DateTime
+  endDate     DateTime?
+  active      Boolean            @default(true)
+  autoProcess Boolean            @default(true) // false = remind only, do not post
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  @@index([active, nextRunDate])
+  @@index([userId])
+}
+
+// ============================================================
+// Notifications
+// ============================================================
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      NotificationType @default(GENERAL)
+  title     String
+  message   String
+  readAt    DateTime? // null = unread; a timestamp doubles as an audit trail
+  data      Json? // typed context, e.g. { budgetId, categoryId, spent }
+  createdAt DateTime         @default(now())
+
+  @@index([userId, createdAt])
+  @@index([userId, readAt])
+}
+
+// ============================================================
+// Debts & expense splitting
+// ============================================================
+
+// Debts record money owed between the owner and another person. The other party
+// is not required to have an account (counterpartyName) because most debts are
+// between friends/family, not app users. type says which way the debt goes.
+model Debt {
+  id               String     @id @default(cuid())
+  userId           String
+  user             User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  counterpartyName String
+  type             DebtType // YOU_OWE / THEY_OWE_YOU
+  amount           Decimal    @db.Decimal(18, 2) // original amount owed
+  amountPaid       Decimal    @default(0) @db.Decimal(18, 2) // service enforces amountPaid <= amount
+  status           DebtStatus @default(PENDING)
+  dueDate          DateTime?
+  note             String?
+  settledAt        DateTime?
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+
+  @@index([userId, status])
+}
+
+// "John paid N40,000 at lunch" -> one group... plus one participant row per
+// person ("John owes N10k, David N15k, Mike N15k"). The payer is the creator.
+model ExpenseSplitGroup {
+  id            String      @id @default(cuid())
+  createdById   String
+  createdBy     User        @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  transactionId String // the original expense this split is based on
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  description   String?
+  createdAt     DateTime    @default(now())
+
+  participants ExpenseSplitParticipant[]
+
+  @@index([createdById])
+  @@index([transactionId])
+}
+
+// userId is null for participants who are not registered users; their name is
+// stored instead. Settlement only mutates rows where the authenticated user is
+// the participant (Phase 11 authz).
+model ExpenseSplitParticipant {
+  id          String                 @id @default(cuid())
+  groupId     String
+  group       ExpenseSplitGroup      @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  userId      String?
+  user        User?                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String?
+  shareAmount Decimal                @db.Decimal(18, 2)
+  amountPaid  Decimal                @default(0) @db.Decimal(18, 2)
+  status      SplitParticipantStatus @default(PENDING)
+  settledAt   DateTime?
+
+  @@index([userId, status])
+}
+
+// ============================================================
+// Audit log (append-only by convention)
+// ============================================================
+
+// Append-only record of important events (LOGIN, TRANSACTION_CREATED, ...).
+// action is a plain String on purpose: audit trails grow new event types far
+// more often than other tables, and ALTER TYPE on an enum is disruptive.
+// actorId is intentionally not a FK so logs survive account deletion.
+model AuditLog {
+  id           String   @id @default(cuid())
+  actorId      String?
+  actorEmail   String?
+  action       String // documented convention, e.g. "TRANSACTION_CREATED"
+  resourceType String? // "Account", "Transaction", ...
+  resourceId   String?
+  metadata     Json?
+  ipAddress    String?
+  userAgent    String?
+  createdAt    DateTime @default(now())
+
+  @@index([actorId, createdAt])
+  @@index([resourceType, resourceId])
+  @@index([action, createdAt])
+}

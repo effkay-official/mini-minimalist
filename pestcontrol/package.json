@@ -1,0 +1,47 @@
+{
+  "name": "pestcontrol-api",
+  "version": "0.1.0",
+  "description": "Pest control field service management API - customers, service sites, activities, jobs, complaints and response",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "node --watch src/server.js",
+    "start": "node src/server.js",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "db:push": "prisma db push && node scripts/mongo-indexes.js",
+    "db:migrate": "npm run db:push",
+    "db:migrate:deploy": "npm run db:push",
+    "db:seed": "prisma db seed",
+    "db:studio": "prisma studio",
+    "prisma:generate": "prisma generate",
+    "db:verify": "node scripts/verify-db.js",
+    "verify:api": "node scripts/verify-api.js"
+  },
+  "dependencies": {
+    "@prisma/client": "6.19.3",
+    "bcryptjs": "^3.0.3",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.6",
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1",
+    "express-rate-limit": "^8.7.0",
+    "helmet": "^8.3.0",
+    "jsonwebtoken": "^9.0.3",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.10.0",
+    "eslint-config-prettier": "^10.1.8",
+    "globals": "^17.12.0",
+    "mongodb": "^6.21.0",
+    "prettier": "^3.9.7",
+    "prisma": "6.19.3"
+  }
+}

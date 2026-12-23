@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+.env
+package-lock.json
+opencode/
+promptrefiner/
+verify.exe
+verify-result.txt
+.db/
+prisma/migrations/

@@ -1,0 +1,183 @@
+/**
+ * Design tokens.
+ *
+ * Every colour, radius, shadow and space in the app comes from here. The dark
+ * theme is not a separate palette - it redeclares the SAME token names, so no
+ * component ever has to know which theme is active. That is what makes the theme
+ * switch a one-line toggle instead of an audit.
+ */
+
+:root {
+  /* ---- colour: surfaces ---------------------------------------------- */
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #f1f3f6;
+  --surface-3: #e7eaef;
+  --border: #d9dee6;
+  --border-strong: #bcc4d0;
+
+  /* ---- colour: text --------------------------------------------------- */
+  --text: #131820;
+  --text-muted: #5b6675;
+  --text-subtle: #8b95a3;
+  --text-inverse: #ffffff;
+
+  /* ---- colour: brand -------------------------------------------------- */
+  --brand: #1f7a5c;
+  --brand-hover: #196248;
+  --brand-soft: #e3f2ec;
+  --brand-border: #a8d4c4;
+
+  /* ---- colour: status -------------------------------------------------
+     Four semantic tones carry every status badge in the app. Keeping them to a
+     small fixed set is deliberate: a screen that invents its own red stops being
+     readable as a status at a glance. */
+  --success: #17734b;
+  --success-soft: #e2f3ea;
+  --success-border: #a5d9c0;
+
+  --warning: #92650a;
+  --warning-soft: #fdf1d8;
+  --warning-border: #e8cd8c;
+
+  --danger: #ad2c2c;
+  --danger-hover: #8f2222;
+  --danger-soft: #fce9e9;
+  --danger-border: #efb2b2;
+
+  --info: #1f5f9e;
+  --info-soft: #e6f0fa;
+  --info-border: #a9cae8;
+
+  --neutral: #4b5563;
+  --neutral-soft: #edf0f4;
+  --neutral-border: #ccd3dd;
+
+  --muted: #6b7280;
+  --muted-soft: #f2f3f5;
+  --muted-border: #d9dce1;
+
+  /* ---- focus ---------------------------------------------------------- */
+  --focus-ring: 0 0 0 3px rgb(31 122 92 / 0.25);
+
+  /* ---- shape ---------------------------------------------------------- */
+  --r-sm: 4px;
+  --r: 7px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --r-full: 999px;
+
+  /* ---- space ---------------------------------------------------------- */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 20px;
+  --s-6: 24px;
+  --s-8: 32px;
+  --s-10: 40px;
+  --s-12: 48px;
+
+  /* ---- type ----------------------------------------------------------- */
+  --font: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+  --fs-xs: 0.75rem;
+  --fs-sm: 0.8125rem;
+  --fs: 0.875rem;
+  --fs-md: 0.9375rem;
+  --fs-lg: 1.0625rem;
+  --fs-xl: 1.25rem;
+  --fs-2xl: 1.5rem;
+  --fs-3xl: 1.875rem;
+
+  /* ---- elevation ------------------------------------------------------ */
+  --shadow-sm: 0 1px 2px rgb(16 24 40 / 0.06);
+  --shadow: 0 1px 3px rgb(16 24 40 / 0.1), 0 1px 2px rgb(16 24 40 / 0.06);
+  --shadow-md: 0 4px 8px -2px rgb(16 24 40 / 0.1), 0 2px 4px -2px rgb(16 24 40 / 0.06);
+  --shadow-lg: 0 12px 16px -4px rgb(16 24 40 / 0.08), 0 4px 6px -2px rgb(16 24 40 / 0.03);
+  --shadow-xl: 0 20px 24px -4px rgb(16 24 40 / 0.08), 0 8px 8px -4px rgb(16 24 40 / 0.03);
+
+  /* ---- layout --------------------------------------------------------- */
+  --sidebar-w: 248px;
+  --topbar-h: 60px;
+  --content-max: 1440px;
+
+  /* ---- motion --------------------------------------------------------- */
+  --ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --dur: 150ms;
+
+  color-scheme: light;
+}
+
+/**
+ * Dark theme: same token names, different values. Any component that hardcoded a
+ * colour instead of a token is the reason this looks wrong in one place only.
+ */
+:root[data-theme='dark'] {
+  --bg: #0f1319;
+  --surface: #171c24;
+  --surface-2: #1e242e;
+  --surface-3: #272e3a;
+  --border: #2c3441;
+  --border-strong: #3d4757;
+
+  --text: #e8ecf1;
+  --text-muted: #9aa5b4;
+  --text-subtle: #6f7b8c;
+  --text-inverse: #0f1319;
+
+  --brand: #3fae87;
+  --brand-hover: #55c39c;
+  --brand-soft: #14312a;
+  --brand-border: #255648;
+
+  --success: #4ec08d;
+  --success-soft: #12301f;
+  --success-border: #22563c;
+
+  --warning: #e0b357;
+  --warning-soft: #33280f;
+  --warning-border: #5c4820;
+
+  --danger: #f08a8a;
+  --danger-hover: #f7a5a5;
+  --danger-soft: #351a1a;
+  --danger-border: #5e2e2e;
+
+  --info: #74b0e8;
+  --info-soft: #132638;
+  --info-border: #244a6b;
+
+  --neutral: #a8b2c1;
+  --neutral-soft: #232a35;
+  --neutral-border: #39424f;
+
+  --muted: #7d8794;
+  --muted-soft: #1c222b;
+  --muted-border: #2f3742;
+
+  --focus-ring: 0 0 0 3px rgb(63 174 135 / 0.3);
+
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.3);
+  --shadow: 0 1px 3px rgb(0 0 0 / 0.4), 0 1px 2px rgb(0 0 0 / 0.3);
+  --shadow-md: 0 4px 8px -2px rgb(0 0 0 / 0.45), 0 2px 4px -2px rgb(0 0 0 / 0.3);
+  --shadow-lg: 0 12px 16px -4px rgb(0 0 0 / 0.5), 0 4px 6px -2px rgb(0 0 0 / 0.3);
+  --shadow-xl: 0 20px 24px -4px rgb(0 0 0 / 0.55), 0 8px 8px -4px rgb(0 0 0 / 0.3);
+
+  color-scheme: dark;
+}
+
+/**
+ * Technician view defaults to a light surface even in the dark theme: it is used
+ * outdoors in daylight, and a white sheet is far more readable in sun than a
+ * dark one. Opt-in per route rather than a global override.
+ */
+:root[data-theme='dark'] .surface-force-light {
+  --surface: #ffffff;
+  --surface-2: #f1f3f6;
+  --surface-3: #e7eaef;
+  --border: #d9dee6;
+  --text: #131820;
+  --text-muted: #5b6675;
+  --text-subtle: #8b95a3;
+}

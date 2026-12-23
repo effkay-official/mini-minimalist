@@ -1,0 +1,824 @@
+// PestControl API - Prisma schema
+//
+// Domain shape, in one sentence: a Customer has one or more Locations (service
+// sites); a ServiceActivity (spraying, baiting, inspection...) is performed at a
+// Location as a scheduled Job; a Job may generate a Complaint, and a Complaint
+// is answered by an ordered chain of ComplaintResponses until it is resolved.
+//
+// Conventions used throughout:
+//   - Every model has a MongoDB ObjectId `_id` exposed as `id` (auto-generated).
+//   - Money fields are Int minor units (1/100 of a currency unit; taxRate in
+//     basis points). Prisma Client exposes them as exact Prisma.Decimal values via
+//     the money adapter in src/config/prisma.js. NEVER use JS floats for money.
+//   - Human-facing references (customer code, job reference, complaint reference,
+//     invoice number) are generated server-side and UNIQUE. They are what the
+//     field team reads out over the phone, so they must never be client-supplied.
+//   - MongoDB has no database-level foreign keys; Prisma emulates the
+//     onDelete referential actions below in the client.
+//   - onDelete: Cascade removes children with their owner; Restrict protects
+//     historical records from being casually destroyed. A Location or Job that
+//     appears on an invoice is never deleted - it is deactivated instead.
+//   - Soft delete (isActive / status) is used everywhere so that history stays
+//     intact and job/complaint timelines never break.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mongodb"
+  url      = env("DATABASE_URL")
+}
+
+// === Enums ===
+
+enum Role {
+  ADMIN // full access, manages users, catalogues and pricing
+  DISPATCHER // schedules jobs, assigns technicians, answers the complaint desk
+  TECHNICIAN // field staff: only sees jobs assigned to them and reports work
+  CUSTOMER // portal user: only sees their own customer's sites, jobs, complaints, invoices
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED // temporary; can still be reviewed by an admin
+  DISABLED // revoked access
+}
+
+enum CustomerType {
+  INDIVIDUAL
+  BUSINESS
+  CORPORATE
+  GOVERNMENT
+}
+
+enum CustomerStatus {
+  PROSPECT // quoted, not yet served
+  ACTIVE
+  SUSPENDED // non-payment or contract breach
+  CHURNED
+}
+
+enum LocationType {
+  RESIDENTIAL
+  COMMERCIAL // shop, restaurant, office
+  INDUSTRIAL // warehouse, factory
+  INSTITUTIONAL // school, hospital, church
+}
+
+enum LocationStatus {
+  ACTIVE
+  INACTIVE // excluded from scheduling but kept for history
+}
+
+enum PestSeverity {
+  LOW
+  MEDIUM
+  HIGH // fast-spreading or public-health relevant
+  CRITICAL // rodent / termite / bed-bug class; drives urgent response
+}
+
+enum JobStatus {
+  SCHEDULED // booked, no technician yet
+  DISPATCHED // technician assigned, not started
+  EN_ROUTE // technician travelling to site
+  IN_PROGRESS // on site, work underway
+  COMPLETED
+  CANCELLED
+  NO_SHOW // technician attended but found nobody at the site
+}
+
+enum JobPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT // same-day, usually driven by a critical pest or a complaint
+}
+
+enum JobSource {
+  CONTRACT // generated from a recurring service agreement
+  SCHEDULE // booked ad hoc by the dispatcher
+  COMPLAINT // remedial visit created out of a complaint
+  FOLLOW_UP // revisit scheduled from a service report or complaint
+}
+
+enum ContractStatus {
+  DRAFT
+  ACTIVE
+  EXPIRED
+  SUSPENDED
+  CANCELLED
+}
+
+enum ContractFrequency {
+  WEEKLY
+  BIWEEKLY
+  MONTHLY
+  QUARTERLY
+}
+
+enum ComplaintCategory {
+  SERVICE_QUALITY // poor workmanship, careless behaviour on site
+  MISSED_VISIT // technician never arrived
+  DELAYED_VISIT
+  POOR_RESULTS // pests still present after treatment
+  RECURRENCE // same pest returned after a completed job
+  OVERCHARGING
+  PROPERTY_DAMAGE
+  SAFETY_CONCERN // chemical exposure, odour, pets or children affected
+  COMMUNICATION // no-show by the office, unanswered calls
+  OTHER
+}
+
+enum ComplaintChannel {
+  PHONE
+  SMS
+  EMAIL
+  WHATSAPP
+  IN_PERSON // front desk at the site
+  PORTAL
+  SOCIAL_MEDIA
+}
+
+enum ComplaintPriority {
+  LOW
+  NORMAL
+  HIGH
+  CRITICAL // injury, exposure, or a regulator involved
+}
+
+enum ComplaintStatus {
+  OPEN // logged, nobody has touched it yet
+  ACKNOWLEDGED // customer told we received it
+  INVESTIGATING // technician is checking what happened
+  ACTION_PLANNED // we know the cause and a remedy, waiting to execute
+  RESOLVED // remedy delivered, awaiting customer confirmation
+  CLOSED // confirmed by the customer or auto-closed after the closure window
+  REJECTED // not a valid service failure (e.g. outside contract terms)
+}
+
+enum ResponseType {
+  ACKNOWLEDGEMENT // first contact: "we received your complaint"
+  CLARIFICATION // asking the customer for more detail or evidence
+  SITE_VISIT // dispatcher arranging an inspection of the site
+  RETREAT // a free re-treatment is being scheduled
+  CORRECTIVE_ACTION // the fix that was actually applied
+  GOODWILL_CREDIT // discount or credit note offered
+  COMPENSATION
+  UPDATE // progress update, no new action
+  REJECTION
+  CLOSURE
+}
+
+enum ResponseChannel {
+  PHONE
+  SMS
+  EMAIL
+  WHATSAPP
+  IN_PERSON
+  PORTAL
+  NO_REPLY // internal note only, not sent to the customer
+}
+
+enum InvoiceStatus {
+  DRAFT
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  OVERDUE
+  VOID
+}
+
+enum PaymentMethod {
+  CASH
+  MOBILE_MONEY
+  BANK_TRANSFER
+  CARD
+  CREDIT
+}
+
+enum PaymentStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+// === Users, roles and authentication ===
+
+model User {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+  name         String
+  email        String     @unique
+  passwordHash String
+  phone        String?
+  role         Role       @default(CUSTOMER)
+  status       UserStatus @default(ACTIVE)
+  // Technicians only: what they may work on, used to block invalid assignments.
+  licenseNumber String?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  // A CUSTOMER-role user is a portal login for exactly one Customer record.
+  customerAccount Customer?
+  refreshTokens   RefreshToken[]
+
+  // Technician side of the relationships.
+  qualifications       TechnicianQualification[]
+  assignedJobs         Job[]                    @relation("JobTechnician")
+  jobsCreated          Job[]                    @relation("JobCreator")
+  serviceReports       ServiceReport[]
+  jobAssignmentsMade   JobAssignment[]          @relation("JobAssignmentAssigner")
+  jobAssignmentsHeld   JobAssignment[]          @relation("JobAssignmentTechnician")
+  complaintsOwned      Complaint[]              @relation("ComplaintOwner")
+  complaintsRaised     Complaint[]              @relation("ComplaintCreator")
+  complaintResponses   ComplaintResponse[]
+  complaintStatusEdits ComplaintStatusChange[]
+  invoicesCreated      Invoice[]
+  paymentsRecorded     Payment[]
+
+  @@index([role, status])
+}
+
+// Refresh tokens are stored hashed and rotated on every use. familyId groups a
+// login's whole lineage so reuse of a revoked token can kill the entire family.
+model RefreshToken {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+  userId String @db.ObjectId
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  tokenHash String    @unique
+  familyId  String
+  expiresAt DateTime
+  revokedAt DateTime?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, revokedAt])
+  @@index([familyId])
+  @@index([expiresAt])
+}
+
+// === Catalogue: service activities, pests, technicians ===
+
+// A ServiceActivity is the catalogue entry for "what we do": pest inspection,
+// residual spraying, gel baiting, termite treatment, fogging, follow-up visit.
+// Jobs reference one of these, which is what lets us measure "each activity".
+model ServiceActivity {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+  code        String  @unique
+  name        String
+  description String?
+
+  // Planning inputs: default on-site minutes and the list price used when a job
+  // has no contract rate. Neither is trusted from the client at booking time.
+  defaultDurationMinutes Int
+  standardPrice          Int      @default(0)
+  // Rodenticide and fumigant work needs a certified operator; the dispatcher is
+  // warned when no qualified technician is available.
+  requiresCertification Boolean @default(false)
+  isActive  Boolean  @default(true)
+  sortOrder Int      @default(100)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  qualifications TechnicianQualification[]
+  jobs           Job[]
+  contracts      Contract[]
+
+  @@index([isActive, sortOrder])
+}
+
+// What makes a technician allowed to perform a given activity.
+model TechnicianQualification {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+  userId String @db.ObjectId
+  user              User            @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  serviceActivityId String @db.ObjectId
+  serviceActivity   ServiceActivity @relation(fields: [serviceActivityId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  certificateNumber String?
+  certifiedAt       DateTime?
+  expiresAt         DateTime?
+  createdAt         DateTime        @default(now())
+
+  // One qualification row per technician/activity pair.
+  @@unique([userId, serviceActivityId])
+  @@index([expiresAt])
+}
+
+model PestType {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+  code           String       @unique
+  name           String
+  scientificName String?
+  defaultSeverity PestSeverity @default(MEDIUM)
+  description     String?
+  // Public-health vector: rodents, mosquitoes and bed bugs change the response
+  // SLA and often the chemicals that may legally be used.
+  isPublicHealth Vector       @default(NONE)
+  isActive       Boolean      @default(true)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  jobPests     JobPest[]
+  complaints   Complaint[]
+  contractPests ContractPest[]
+
+  @@index([isActive])
+}
+
+enum Vector {
+  NONE
+  RODENT
+  INSECT
+  VECTOR // mosquito, flies - disease transmission
+  INVASIVE
+}
+
+// === Customers and their service sites ===
+
+model Customer {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+  code   String         @unique // e.g. PC-0001, read out over the phone
+  name   String
+  type   CustomerType   @default(BUSINESS)
+  status CustomerStatus @default(ACTIVE)
+
+  contactName  String?
+  email        String?
+  phone        String?
+  phoneAlt     String?
+  taxId        String?
+  billingAddress String?
+  notes        String?
+  referredBy   String?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  // Optional portal login for this customer.
+  // @unique is required for this 1:1 relation; scripts/mongo-indexes.js
+  // replaces the non-sparse index MongoDB would create with a partial one,
+  // because null userIds would otherwise collide.
+  userId String? @db.ObjectId @unique
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  locations  Location[]
+  contracts  Contract[]
+  jobs       Job[]
+  complaints Complaint[]
+  invoices   Invoice[]
+
+  @@index([status, name])
+  @@index([email])
+}
+
+// A Location is one service site: a specific address we travel to and treat.
+// A customer with a chain of shops has one Location per shop, each with its own
+// access notes, contact and pest history.
+model Location {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+  customerId String @db.ObjectId
+  customer   Customer       @relation(fields: [customerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  label      String // "Head Office", "Warehouse 2", "2nd Floor Kitchen"
+  type       LocationType   @default(COMMERCIAL)
+  status     LocationStatus @default(ACTIVE)
+
+  addressLine1 String
+  addressLine2 String?
+  city         String
+  state        String?
+  postalCode   String?
+  country      String  @default("Nigeria")
+  latitude     Float?
+  longitude    Float?
+
+  // Field reality lives here: gate codes, "ask for the facility manager",
+  // pets on site, alarm codes.
+  accessNotes     String?
+  siteContactName  String?
+  siteContactPhone String?
+  isPrimary       Boolean  @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  contracts        ContractLocation[]
+  jobs             Job[]
+  complaints       Complaint[]
+  invoices         Invoice[]
+
+  @@index([customerId, status])
+  @@index([city])
+}
+
+// === Recurring service agreements ===
+
+// A Contract turns "we service this customer" into a schedule: which activity, at
+// which sites, how often, and at what rate.
+model Contract {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+  code       String         @unique // e.g. CTR-2026-001
+  customerId String @db.ObjectId
+  customer   Customer       @relation(fields: [customerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  name       String
+  status     ContractStatus @default(DRAFT)
+
+  startDate DateTime
+  endDate   DateTime?
+  frequency ContractFrequency @default(MONTHLY)
+  // The activity every generated visit will carry.
+  serviceActivityId String @db.ObjectId
+  serviceActivity   ServiceActivity @relation(fields: [serviceActivityId], references: [id])
+  visitsPerPeriod   Int              @default(1)
+  pricePerVisit     Int              @default(0)
+  currency          String           @default("NGN")
+  autoRenew         Boolean          @default(false)
+
+  terms  String?
+  notes  String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  locations ContractLocation[]
+  pests     ContractPest[]
+  jobs      Job[]
+
+  @@index([customerId, status])
+  @@index([endDate])
+}
+
+model ContractLocation {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+  contractId String @db.ObjectId
+  contract   Contract @relation(fields: [contractId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  locationId String @db.ObjectId
+  location   Location @relation(fields: [locationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([contractId, locationId])
+}
+
+// Pests named in the contract's scope. A generated job inherits these, so the
+// technician arrives knowing what they are there for.
+model ContractPest {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+  contractId String @db.ObjectId
+  contract   Contract  @relation(fields: [contractId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  pestTypeId String @db.ObjectId
+  pestType   PestType  @relation(fields: [pestTypeId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([contractId, pestTypeId])
+}
+
+// === Jobs: an activity performed at a location ===
+
+// The central operational record. Everything - a routine contract visit, a
+// remedial retreat, a complaint follow-up - is a Job: one ServiceActivity
+// performed at one Location for one Customer on one date.
+model Job {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+
+  // Immutable public identifier. Generated server-side, never taken from input.
+  reference String @unique
+
+  customerId String @db.ObjectId
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  locationId String @db.ObjectId
+  location   Location @relation(fields: [locationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  serviceActivityId String @db.ObjectId
+  serviceActivity   ServiceActivity @relation(fields: [serviceActivityId], references: [id])
+
+  status     JobStatus   @default(SCHEDULED)
+  priority   JobPriority @default(NORMAL)
+  source     JobSource   @default(SCHEDULE)
+
+  // Date of the visit plus the agreed arrival window. Two columns rather than
+  // one timestamp because a "between 8am and 12pm" booking is the norm.
+  scheduledDate   DateTime
+  windowStart     DateTime?
+  windowEnd       DateTime?
+
+  assignedTechnicianId String? @db.ObjectId
+  assignedTechnician   User?     @relation("JobTechnician", fields: [assignedTechnicianId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  createdById String? @db.ObjectId
+  createdBy            User?     @relation("JobCreator", fields: [createdById], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  startedAt   DateTime?
+  completedAt DateTime?
+  // Populated by the service report on completion.
+  durationMinutes Int?
+  // Billed amount for this job; 0 until priced (contract rate or activity price).
+  chargeAmount Int @default(0)
+
+  instructions       String? // dispatcher notes: "focus on the cold room"
+  completionNotes    String?
+  cancellationReason String?
+
+  // Traceability: where this job came from. The complaint that *caused* a
+  // remedial visit is the owner of the link (Complaint.remedialJobId), so a
+  // complaint can spawn at most one remedial job.
+  contractId String? @db.ObjectId
+  contract        Contract? @relation(fields: [contractId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  followUpOfJobId String? @db.ObjectId
+  followUpOf       Job?           @relation("JobFollowUp", fields: [followUpOfJobId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  followUps        Job[]          @relation("JobFollowUp")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  pestTypes     JobPest[]
+  assignments   JobAssignment[]
+  serviceReport ServiceReport?
+  complaints    Complaint[]    @relation("ComplaintJob")
+  // Set on the Job the Complaint points at via its own remedialJobId.
+  remedialComplaint Complaint? @relation("ComplaintRemedialJob")
+  invoice       Invoice?
+
+  // The dispatcher's worklist: today's board filtered by status and technician.
+  @@index([customerId, scheduledDate])
+  @@index([locationId, scheduledDate])
+  @@index([assignedTechnicianId, status, scheduledDate])
+  @@index([status, scheduledDate])
+  @@index([contractId])
+}
+
+// A pest actually found/treated at this job, with the severity seen on site.
+model JobPest {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+  jobId String @db.ObjectId
+  job        Job      @relation(fields: [jobId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  pestTypeId String @db.ObjectId
+  pestType   PestType @relation(fields: [pestTypeId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  // Severity observed on site may differ from the pest's default.
+  severity  PestSeverity @default(MEDIUM)
+  // True when the technician found no sign of it - useful for efficacy reporting.
+  isClear   Boolean      @default(false)
+  notes     String?
+
+  @@unique([jobId, pestTypeId])
+  @@index([pestTypeId])
+}
+
+// Assignment history rather than just Job.assignedTechnicianId: a job can be
+// handed over mid-day, and we need to know who had it, when, and why.
+model JobAssignment {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+  jobId String @db.ObjectId
+  job          Job       @relation(fields: [jobId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  technicianId String @db.ObjectId
+  technician   User      @relation("JobAssignmentTechnician", fields: [technicianId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  assignedById String? @db.ObjectId
+  assignedBy   User?     @relation("JobAssignmentAssigner", fields: [assignedById], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  assignedAt   DateTime  @default(now())
+  releasedAt   DateTime?
+  reason       String?
+  isPrimary    Boolean   @default(true)
+
+  @@index([jobId, releasedAt])
+  @@index([technicianId, releasedAt])
+}
+
+// One report per completed job: what was found, what was applied, what is next.
+model ServiceReport {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+  jobId String @db.ObjectId   @unique
+  job          Job      @relation(fields: [jobId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  technicianId String @db.ObjectId
+  technician   User     @relation(fields: [technicianId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  summary          String
+  workPerformed    String?
+  // [{ name, activeIngredient, quantity, unit }] - stored as JSON because the
+  // shape is set by the technician in the field and is never queried by column.
+  chemicalsUsed    Json?
+  equipmentUsed    String?
+  // Photos/signature captured in the field app, as data URLs or object keys.
+  photos           Json?
+  safetyNotes      String?
+  followUpRequired Boolean @default(false)
+  followUpInDays   Int?
+  clientSignedBy   String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([technicianId])
+}
+
+// === Complaints and response ===
+
+// A complaint is the record of "the customer says we let them down", scoped to a
+// specific Customer and Location and - critically - optionally to the specific
+// Job that caused it. Linking the job is what lets us judge our own service
+// quality: complaints with a job are our fault, without one they are usually
+// about communication or billing.
+model Complaint {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+
+  // Immutable public reference, e.g. CMP-2026-0007.
+  reference String @unique
+
+  customerId String @db.ObjectId
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  locationId String @db.ObjectId
+  location   Location @relation(fields: [locationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  // The activity visit being complained about, when there was one.
+  jobId String? @db.ObjectId
+  job   Job?   @relation("ComplaintJob", fields: [jobId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  // A remedial visit this complaint caused (1:1 the other way).
+  // @unique is required for this 1:1 relation; see scripts/mongo-indexes.js.
+  remedialJobId String? @db.ObjectId @unique
+  remedialJob   Job?     @relation("ComplaintRemedialJob", fields: [remedialJobId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  pestTypeId String? @db.ObjectId
+  pestType   PestType? @relation(fields: [pestTypeId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  category   ComplaintCategory
+  channel    ComplaintChannel   @default(PHONE)
+  priority   ComplaintPriority  @default(NORMAL)
+  status     ComplaintStatus    @default(OPEN)
+
+  subject     String
+  description String
+  // Where on the site it happened: "server room", "2nd floor kitchen". Field
+  // staff report a problem in a specific place, not just an address.
+  locationDetail String?
+  // When the customer experienced it, as opposed to when they told us.
+  occurredAt DateTime?
+
+  // Who reported it. Not always the account holder - a site manager or a
+  // neighbour calling about a smell.
+  reporterName  String?
+  reporterPhone String?
+  reporterEmail String?
+
+  // Ownership and escalation.
+  ownerId String? @db.ObjectId // dispatcher responsible for seeing this through
+  owner     User?   @relation("ComplaintOwner", fields: [ownerId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  createdById String? @db.ObjectId
+  createdBy   User?   @relation("ComplaintCreator", fields: [createdById], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  isEscalated Boolean @default(false)
+  escalationLevel Int   @default(0)
+
+  // Service-level agreement clocks. Set at intake from the priority, then
+  // compared against the timestamps below to compute breach.
+  responseDueAt  DateTime
+  resolutionDueAt DateTime
+  firstResponseAt DateTime?
+  resolvedAt     DateTime?
+  closedAt       DateTime?
+
+  // Root cause and outcome, filled in as the investigation concludes.
+  rootCause     String?
+  resolutionNotes String?
+  // 1-5, recorded when the customer closes the loop.
+  satisfactionRating Int?
+  customerFeedback   String?
+  compensationAmount Int @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  responses    ComplaintResponse[]
+  statusHistory ComplaintStatusChange[]
+
+  // Complaint desk queues.
+  @@index([status, priority, responseDueAt])
+  @@index([customerId, createdAt])
+  @@index([ownerId, status])
+  @@index([jobId])
+  @@index([escalationLevel])
+}
+
+// One row per reply in the conversation. `sequence` gives a stable order even
+// when two people reply in the same minute, and makes "the third response"
+// unambiguous in an audit.
+model ComplaintResponse {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+  complaintId String @db.ObjectId
+  complaint   Complaint @relation(fields: [complaintId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  sequence    Int
+
+  authorId String @db.ObjectId
+  author   User   @relation(fields: [authorId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  // Denormalised because the customer's answer to "who answered me?" must not
+  // change when a technician's role is edited later.
+  authorRole Role
+  type       ResponseType
+  channel    ResponseChannel   @default(PHONE)
+
+  // What the customer receives.
+  message String
+  // Internal-only context: what we really think, supplier references, cost.
+  internalNotes String?
+  actionTaken    String?
+  chemicalUsed   String?
+  // A corrective visit created while answering (usually a free retreat).
+  followUpJobId String?
+
+  // Internal notes (channel NO_REPLY) are hidden from the customer portal.
+  isVisibleToCustomer Boolean @default(true)
+  respondedAt         DateTime @default(now())
+  createdAt           DateTime @default(now())
+
+  @@unique([complaintId, sequence])
+  @@index([complaintId, isVisibleToCustomer])
+}
+
+// Append-only trail of status transitions. A complaint that escalated and was
+// rejected still has to show how it got there.
+model ComplaintStatusChange {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+  complaintId String @db.ObjectId
+  complaint   Complaint       @relation(fields: [complaintId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  fromStatus  ComplaintStatus?
+  toStatus    ComplaintStatus
+  changedById String @db.ObjectId
+  changedBy   User            @relation(fields: [changedById], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  note        String?
+  createdAt   DateTime        @default(now())
+
+  @@index([complaintId, createdAt])
+}
+
+// === Billing ===
+
+model Invoice {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+  number     String        @unique // e.g. INV-2026-0042
+  customerId String @db.ObjectId
+  customer   Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  locationId String? @db.ObjectId
+  location   Location?     @relation(fields: [locationId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  // Ad-hoc jobs are billed one per invoice; contract runs are billed as a
+  // period, so jobId is optional and unique when present.
+  // @unique is required for this 1:1 relation; see scripts/mongo-indexes.js.
+  jobId String? @db.ObjectId @unique
+  job   Job?   @relation(fields: [jobId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  status InvoiceStatus @default(DRAFT)
+  currency   String    @default("NGN")
+  periodStart DateTime?
+  periodEnd   DateTime?
+
+  subtotal  Int @default(0)
+  discount  Int @default(0)
+  taxRate   Int @default(0) // percent, e.g. 7.50
+  taxAmount Int @default(0)
+  total     Int @default(0)
+  amountPaid Int @default(0)
+  balance   Int @default(0)
+
+  issuedAt DateTime?
+  dueAt    DateTime?
+  paidAt   DateTime?
+  notes    String?
+
+  createdById String? @db.ObjectId
+  createdBy   User?     @relation(fields: [createdById], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  payments Payment[]
+
+  @@index([customerId, status, dueAt])
+  @@index([status, dueAt])
+}
+
+model Payment {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+  invoiceId String @db.ObjectId
+  invoice    Invoice       @relation(fields: [invoiceId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  amount     Int
+  method     PaymentMethod @default(BANK_TRANSFER)
+  status     PaymentStatus @default(COMPLETED)
+  reference  String? // bank/MDA txn id
+  paidAt     DateTime      @default(now())
+  recordedById String? @db.ObjectId
+  recordedBy User?         @relation(fields: [recordedById], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  notes      String?
+  createdAt  DateTime      @default(now())
+
+  @@index([invoiceId, status])
+}
+
+// === Audit log ===
+
+// Append-only. Every service action lands here so a disputed complaint can be
+// reconstructed: who did what, from where, and when.
+model AuditLog {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+  actorId      String?
+  actorEmail   String?
+  action       String // VERB_NOUN, e.g. COMPLAINT_ESCALATE
+  resourceType String
+  resourceId   String?
+  metadata     Json?
+  ipAddress    String?
+  userAgent    String?
+  createdAt    DateTime @default(now())
+
+  @@index([actorId, createdAt])
+  @@index([resourceType, resourceId])
+  @@index([action, createdAt])
+}

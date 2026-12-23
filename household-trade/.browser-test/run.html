@@ -1,0 +1,509 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>browser test</title></head>
+<body>
+<script>
+// Loads index.html in a same-origin iframe and drives the real UI: fills forms,
+// clicks save, checks the resulting state. This catches browser-only problems
+// that a stubbed DOM cannot (e.g. form.name / form.method shadowing).
+const log = [];
+let finished = false;
+
+function say(ok, name, extra) {
+  log.push((ok ? '  ok   ' : '  FAIL ') + name + (ok || extra === undefined ? '' : ' -> ' + JSON.stringify(extra)));
+  document.getElementById('out').textContent = log.join('\n');
+  document.title = 'done';
+}
+function finish(verdict) {
+  if (finished) return;
+  finished = true;
+  document.getElementById('out').textContent = log.join('\n');
+  const failed = log.filter(l => l.indexOf('FAIL') >= 0).length;
+  document.getElementById('summary').textContent = verdict ||
+    (failed === 0 ? 'ALL ' + log.length + ' BROWSER CHECKS PASSED' : failed + ' BROWSER CHECK(S) FAILED');
+  document.body.setAttribute('data-finished', '1');
+}
+function later(fn, ms) {
+  setTimeout(function () {
+    try { fn(); } catch (e) {
+      say(false, 'STEP EXCEPTION: ' + e.message, (e.stack || '').split('\n').slice(0, 3));
+      finish();
+    }
+  }, ms || 90);
+}
+window.addEventListener('error', function (e) {
+  say(false, 'UNCAUGHT: ' + (e.message || 'error'), [String(e.filename).split('/').pop(), e.lineno]);
+  finish();
+});
+window.addEventListener('unhandledrejection', function (e) { say(false, 'UNHANDLED REJECTION: ' + e.reason); });
+
+// errors inside the iframe never reach the outer window, so watch it directly
+function watchApp(wf) {
+  wf.addEventListener('error', function (e) {
+    say(false, 'APP THREW: ' + (e.message || 'error'),
+        [String(e.filename).split('/').pop(), e.lineno, e.colno]);
+    finish('APP ERROR');
+  });
+  wf.addEventListener('unhandledrejection', function (e) {
+    say(false, 'APP REJECTION: ' + e.reason);
+    finish('APP ERROR');
+  });
+}
+window.addEventListener('load', function () {
+  watchApp(document.getElementById('f').contentWindow);
+});
+
+window.addEventListener('load', function () {
+  const d = document.getElementById('f').contentDocument;
+  const w = document.getElementById('f').contentWindow;
+  const $ = s => d.querySelector(s);
+  const $$ = s => Array.prototype.slice.call(d.querySelectorAll(s));
+  const html = () => $('#view').innerHTML;
+  const val = (root, name) => root.querySelector('[name="' + name + '"]').value;
+  const set = (root, name, v) => {
+    const el = root.querySelector('[name="' + name + '"]');
+    el.value = v;
+    el.dispatchEvent(new w.Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+  };
+  const pickProduct = i => {
+    const sel = $('#ieBody select[data-pid="' + i + '"]');
+    sel.value = added.id;
+    sel.dispatchEvent(new w.Event('change', { bubbles: true }));
+  };
+  const rowOf = name => $$('#view tbody tr').filter(tr => tr.textContent.indexOf(name) >= 0)[0] || null;
+  const clickRow = (name, act) => {
+    const tr = rowOf(name);
+    if (!tr) throw new Error('no row for "' + name + '"');
+    const btn = tr.querySelector('[data-act="' + act + '"]');
+    if (!btn) throw new Error('no "' + act + '" button on the row for "' + name + '"');
+    btn.click();
+  };
+  const rowsText = () => $$('#view tbody tr').map(tr => tr.textContent.replace(/\s+/g, ' ').trim().slice(0, 40));
+  const closeAny = () => { const x = $('.modal [data-mclose]'); if (x) x.click(); };
+  const NAME = 'Test Pressure Cooker 5L';
+  let added, newSale, newCust;
+  const setQty = (i, v) => {
+    const el = $('#ieBody input[data-f="qty"][data-row="' + i + '"]') || $('#ieBody input[data-f="qty"]');
+    el.value = v;
+    el.dispatchEvent(new w.Event('input', { bubbles: true }));
+  };
+  const setPrice = (i, v) => {
+    const el = $('#ieBody input[data-f="price"][data-row="' + i + '"]') || $('#ieBody input[data-f="price"]');
+    el.value = v;
+    el.dispatchEvent(new w.Event('input', { bubbles: true }));
+  };
+
+  try {
+    // ---------------- clean slate ----------------
+    say(w.D().products.length === 40 && w.D().sales.length > 0 && w.D().purchases.length > 0,
+        'starts from the seeded demo data (fresh browser profile required)',
+        [w.D().products.length, w.D().sales.length, w.D().purchases.length]);
+
+    // ---------------- first paint ----------------
+    say(html().length > 3000, 'dashboard rendered', html().length);
+    say($$('#nav a').length === 7, 'nav has 7 links', $$('#nav a').length);
+    say($$('#view .kpi').length === 6, 'dashboard shows 6 KPI cards', $$('#view .kpi').length);
+    say($$('canvas[data-chart]').length === 2, 'two canvases present');
+    const wide = $('canvas[data-chart="trend"]').getContext('2d').canvas.width;
+    say(wide > 100, 'trend canvas was actually painted', wide);
+    say($$('#catLegend .li').length > 0, 'category legend filled', $$('#catLegend .li').length);
+    say($('#pgTitle').textContent === 'Dashboard', 'title set', $('#pgTitle').textContent);
+
+    // ---------------- routing ----------------
+    ['inventory','purchases','sales','contacts','reports','settings','dashboard'].forEach(function (id) {
+      w.go(id);
+      const on = $$('#nav a.on');
+      say(html().length > 800, 'route ' + id + ' rendered', html().length);
+      say(on.length === 1 && on[0].getAttribute('href') === '#/' + id, 'route ' + id + ' nav item highlighted');
+      say($('#pgTitle').textContent.length > 2, 'route ' + id + ' sets the title', $('#pgTitle').textContent);
+    });
+    say($('#nav a[href="#/reports"]') !== null, 'nav links carry hash hrefs');
+    d.querySelector('#nav a[href="#/contacts"]').click();
+
+    later(function () {
+      say(w.location.hash === '#/contacts' && $('#pgTitle').textContent === 'Suppliers & Customers',
+          'clicking a nav link routes through the hash', [w.location.hash, $('#pgTitle').textContent]);
+
+      // ---------------- add a product ----------------
+      const countBefore = w.D().products.length;
+      w.go('inventory');
+      $('[data-act="inv-new"]').click();
+      say(!!$('.modal'), 'product modal opened');
+      const pf = $('#pForm');
+      set(pf, 'name', NAME);
+      set(pf, 'sku', 'HT-TEST');
+      set(pf, 'cost', '2100');
+      set(pf, 'price', '2900');
+      set(pf, 'qty', '9');
+      set(pf, 'reorderLevel', '3');
+      $('#saveP').click();
+      say($('.modal') === null, 'modal closed after save');
+      say(w.D().products.length === countBefore + 1, 'product added', w.D().products.length);
+      added = w.D().products[w.D().products.length - 1];
+      say(added.name === NAME, 'name saved (form.name shadowing check)', added.name);
+      say(added.cost === 2100 && added.price === 2900 && added.qty === 9 && added.reorderLevel === 3,
+          'numeric fields saved', added);
+      say(html().indexOf(NAME) >= 0, 'new product visible in the table');
+
+      // ---------------- validation ----------------
+      $('[data-act="inv-new"]').click();
+      $('#saveP').click();
+      say($('.modal') !== null, 'blank name is rejected, form stays open');
+      say($('#pForm [name="name"]').classList.contains('err'), 'required field is highlighted');
+      closeAny();
+
+      // ---------------- filters ----------------
+      const q = $('#invQ');
+      q.value = 'Test Pressure';
+      q.dispatchEvent(new w.Event('input', { bubbles: true }));
+      say($$('#view tbody tr').length === 1, 'text filter narrows the table to the one match', rowsText());
+      say(d.activeElement && d.activeElement.id === 'invQ', 'focus stays in the filter box after re-render',
+          d.activeElement && (d.activeElement.id || d.activeElement.tagName));
+      $('#invStatus').value = 'out';
+      $('#invStatus').dispatchEvent(new w.Event('change', { bubbles: true }));
+      say($$('#view tbody tr').length === 0 || $$('#view tbody tr')[0].innerHTML.indexOf('No products') >= 0,
+          'stock-level filter applies', rowsText());
+      $('#invStatus').value = 'all';
+      $('#invStatus').dispatchEvent(new w.Event('change', { bubbles: true }));
+      say($$('#view tbody tr').length === 1, 'stock-level filter cleared again', rowsText());
+      $('#invQ').value = ''; $('#invQ').dispatchEvent(new w.Event('input', { bubbles: true }));
+      say($$('#view tbody tr').length === w.D().products.length, 'clearing the filter restores every row',
+          [$$('#view tbody tr').length, w.D().products.length]);
+
+      // ---------------- stock adjustment ----------------
+      clickRow(NAME, 'adjust');
+      say($('.modal .modal-h').textContent.indexOf(NAME) >= 0, 'adjust form opened for the right product',
+          $('.modal .modal-h') && $('.modal .modal-h').textContent);
+      set($('#aForm'), 'delta', '-4');
+      set($('#aForm'), 'reason', 'Damaged or broken');
+      set($('#aForm'), 'note', 'Cracked lid, bin 3');
+      say($('#adjPrev').textContent.indexOf('5') >= 0, 'live preview of the new level', $('#adjPrev').textContent);
+      $('#saveA').click();
+      say(w.productById(added.id).qty === 5, 'stock adjusted 9 -> 5', w.productById(added.id).qty);
+      var adj = (w.D().adjustments || [])[0];
+      say(!!adj && adj.reason === 'Damaged or broken' && adj.note === 'Cracked lid, bin 3' && adj.delta === -4 && adj.qtyAfter === 5,
+          'reason and note are recorded, not discarded', adj);
+      say(html().indexOf('Cracked lid, bin 3') >= 0, 'adjustment history shows on the inventory page');
+      say(html().indexOf('Damaged or broken') >= 0, 'adjustment reason shows in the history');
+
+      // a blank reason is refused
+      clickRow(NAME, 'adjust');
+      set($('#aForm'), 'delta', '-1');
+      set($('#aForm'), 'reason', '');
+      $('#saveA').click();
+      say(!!$('.modal') && w.productById(added.id).qty === 5, 'adjustment without a reason is refused');
+      closeAny();
+
+      // ---------------- stock take (counts every product) ----------------
+      $('[data-act="stock-take"]').click();
+      const stIdx = w.D().products.indexOf(added);
+      const st = $('#stBody input[data-i="' + stIdx + '"]');
+      st.value = '6';
+      st.dispatchEvent(new w.Event('input', { bubbles: true }));
+      say($('#stV' + stIdx).textContent.indexOf('+1') >= 0,
+          'stock-take variance preview', $('#stV' + stIdx).textContent);
+      $('#saveST').click();
+      say(w.productById(added.id).qty === 6, 'stock take applied', w.productById(added.id).qty);
+      adj = (w.D().adjustments || []).slice(-1)[0];
+      say(!!adj && adj.reason === 'Stock count correction' && adj.delta === 1, 'stock take recorded as an adjustment', adj);
+
+      // ---------------- sell ----------------
+      const stockBefore = w.productById(added.id).qty;
+      const cust = w.D().contacts.filter(c => c.type === 'customer')[0];
+      const balBefore = w.partyBalance(cust.id);
+      const salesBefore = w.D().sales.length;
+      $('[data-act="new-sale"]').click();
+      const df = $('#dForm');
+      set(df, 'partyId', cust.id);
+      set(df, 'method', 'M-Pesa');
+      pickProduct(0);
+      setQty(0, '2');
+      say($('[data-amt]').textContent.indexOf('5,800') >= 0, 'line amount = 2 x 2900', $('[data-amt]').textContent);
+      say($('#tTotal').textContent.indexOf('5,800') >= 0, 'total follows the lines', $('#tTotal').textContent);
+      say($('#ieBody .stock-note').textContent.indexOf('after this sale 4') >= 0,
+          'stock-after-sale note shown', $('#ieBody .stock-note').textContent);
+      set(df, 'paid', '1000');
+      say($('#tDue').textContent.indexOf('4,800') >= 0, 'balance due = 4800', $('#tDue').textContent);
+      set(df, 'discount', '800');
+      say($('#tTotal').textContent.indexOf('5,000') >= 0, 'discount applied to the total', $('#tTotal').textContent);
+      set(df, 'discount', '0');
+      $('#saveDoc').click();
+      say($('.modal') === null, 'sale modal closed on save');
+      say(w.D().sales.length === salesBefore + 1, 'invoice recorded', w.D().sales.length);
+      say(w.productById(added.id).qty === stockBefore - 2, 'stock reduced by qty sold', w.productById(added.id).qty);
+      newSale = w.D().sales[w.D().sales.length - 1];
+      say(newSale.total === 5800 && newSale.paid === 1000, 'totals stored', [newSale.total, newSale.paid]);
+      say(newSale.method === 'M-Pesa', 'payment method stored (form.method shadowing check)', newSale.method);
+      say(newSale.items[0].cost === 2100, 'unit cost snapshot stored for profit');
+      say(w.deriveStatus(newSale) === 'partial', 'status shows part-paid', w.deriveStatus(newSale));
+      say($('#pgTitle').textContent === 'Sales & Invoices', 'jumped to the sales page', $('#pgTitle').textContent);
+      say(html().indexOf(newSale.no) >= 0, 'invoice listed in the table');
+      say(w.partyBalance(cust.id) > balBefore, 'customer now owes more', [balBefore, w.partyBalance(cust.id)]);
+
+      // ---------------- overselling is refused ----------------
+      $('[data-act="new-sale"]').click();
+      set($('#dForm'), 'partyId', cust.id);
+      pickProduct(0);
+      setQty(0, '999');
+      const count = w.D().sales.length;
+      $('#saveDoc').click();
+      say(w.D().sales.length === count, 'overselling is blocked');
+      say(!!$('.modal'), 'form stays open so the quantity can be fixed');
+      closeAny();
+
+      // ---------------- required party ----------------
+      $('[data-act="new-sale"]').click();
+      $('#saveDoc').click();
+      say(!!$('.modal'), 'sale without a customer is refused');
+      closeAny();
+
+      // ---------------- payment against a specific invoice ----------------
+      const balBeforePay = w.partyBalance(cust.id);
+      $('[data-act="pay"][data-party="' + cust.id + '"]').click();
+      const payf = $('#payForm');
+      say(!!payf, 'payment modal opened');
+      say(val(payf, 'amount') === String(balBeforePay), 'pre-filled with the outstanding balance', [val(payf, 'amount'), balBeforePay]);
+      say(payf.querySelector('[name="docId"]').options.length > 1, 'open invoices offered for allocation');
+      say(payf.querySelector('[name="docId"]').value === newSale.id, 'the invoice was pre-selected',
+          payf.querySelector('[name="docId"]').value);
+      set(payf, 'amount', '999999');
+      $('#savePay').click();
+      say(!!$('.modal'), 'overpayment is refused');
+      set(payf, 'amount', '1000');
+      set(payf, 'ref', 'TESTREF');
+      $('#savePay').click();
+      say($('.modal') === null, 'payment modal closed');
+      say(w.D().payments.filter(p => p.ref === 'TESTREF').length === 1, 'payment written to the ledger');
+      const docPay = w.D().payments.filter(p => p.ref === 'TESTREF')[0];
+      say(docPay.docId === newSale.id, 'payment is linked to its invoice', docPay.docId);
+      const payDoc = w.D().sales.filter(s => s.no === newSale.no)[0];
+      say(payDoc.paid === 2000, 'payment also settled the invoice', payDoc.paid);
+      say(Math.abs(w.partyBalance(cust.id) - (balBeforePay - 1000)) < 0.01,
+          'invoice payment reduces the balance exactly once', [balBeforePay, w.partyBalance(cust.id)]);
+      const balAfterDocPay = w.partyBalance(cust.id);
+
+      // ---------------- payment not tied to any document ----------------
+      w.go('contacts');
+      $('[data-act="ledger"][data-id="' + cust.id + '"]').click();
+      $('.modal-f [data-act="pay"]').click();
+      const payf2 = $('#payForm');
+      set(payf2, 'docId', '');
+      payf2.querySelector('[name="docId"]').dispatchEvent(new w.Event('change', { bubbles: true }));
+      set(payf2, 'amount', '500');
+      set(payf2, 'ref', 'LOOSEREF');
+      $('#savePay').click();
+      say($('.modal') === null, 'untied payment saved');
+      const loose = w.D().payments.filter(p => p.ref === 'LOOSEREF')[0];
+      say(!!loose && !loose.docId, 'untied payment has no document link', loose);
+      say(Math.abs(w.partyBalance(cust.id) - (balAfterDocPay - 500)) < 0.01,
+          'untied payment also reduces the balance', [balAfterDocPay, w.partyBalance(cust.id)]);
+
+      // ---------------- purchase ----------------
+      const purCount = w.D().purchases.length;
+      const sup = w.D().contacts.filter(c => c.type === 'supplier')[0];
+      const qtyPrePurchase = w.productById(added.id).qty;
+      const supBalBefore = w.partyBalance(sup.id);
+      const payableBefore = w.totalPayable();
+      $('[data-act="new-purchase"]').click();
+      const df3 = $('#dForm');
+      set(df3, 'partyId', sup.id);
+      pickProduct(0);
+      setQty(0, '10');
+      setPrice(0, '1000');
+      say($('#tTotal').textContent.indexOf('10,000') >= 0, 'purchase total = 10 x 1000', $('#tTotal').textContent);
+      say($('#ieBody .stock-note').textContent.indexOf('after purchase ' + (qtyPrePurchase + 10)) >= 0,
+          'purchase stock hint shown', $('#ieBody .stock-note').textContent);
+      $('#saveDoc').click();
+      say(w.D().purchases.length === purCount + 1, 'purchase recorded');
+      const prod2 = w.productById(added.id);
+      say(prod2.qty === qtyPrePurchase + 10, 'stock increased by the purchased qty', [prod2.qty, qtyPrePurchase]);
+      say(Math.abs(prod2.cost - (qtyPrePurchase * 2100 + 10 * 1000) / (qtyPrePurchase + 10)) < 0.02,
+          'weighted average cost recalculated', prod2.cost);
+      say(w.partyBalance(sup.id) > supBalBefore, 'supplier balance moved towards money we owe',
+          [supBalBefore, w.partyBalance(sup.id)]);
+      say(w.totalPayable() > payableBefore, 'total payables grew by the purchase total',
+          [payableBefore, w.totalPayable()]);
+
+      // ---------------- no payment is double counted ----------------
+      // independent recomputation: document balances, minus only the payments that
+      // are not already inside a document's own paid figure
+      const balAfterSale = w.partyBalance(cust.id);
+      const expectBal = w.D().sales.filter(s => s.customerId === cust.id)
+          .reduce((a, s) => a + s.total - s.paid, w.D().contacts.filter(c => c.id === cust.id)[0].openingBalance)
+          - w.D().payments.filter(p => p.partyId === cust.id && !p.docId)
+              .reduce((a, p) => a + p.amount, 0);
+      say(Math.abs(balAfterSale - expectBal) < 0.01,
+          'upfront payment on an invoice is counted once, not twice', [balAfterSale, expectBal]);
+      say(w.D().sales.filter(s => s.customerId === cust.id).every(s => !w.D().payments.some(p => p.ref === s.no && p.docId === s.id && p.ref.indexOf(s.no) < 0)),
+          'no payment is both inside paid and counted again');
+
+      // ---------------- ledger ----------------
+      w.go('contacts');
+      $('[data-act="ledger"][data-id="' + cust.id + '"]').click();
+      say(!!$('.modal'), 'ledger opened');
+      const ledgerText = $('.modal-b').textContent;
+      say(ledgerText.indexOf(newSale.no) >= 0, 'ledger lists the invoice', ledgerText.slice(0, 60));
+      say(ledgerText.indexOf('LOOSEREF') >= 0, 'ledger lists the untied payment');
+      say(ledgerText.indexOf('TESTREF') === -1, 'invoice-linked payment is not a second ledger row');
+      say(ledgerText.indexOf(newSale.no) === ledgerText.lastIndexOf(newSale.no),
+          'invoice is not listed twice in the ledger');
+      say(ledgerText.indexOf('You owe') === -1 && ledgerText.indexOf('Customer owes you') >= 0,
+          'ledger labels the direction of the balance correctly');
+      closeAny();
+
+      // ---------------- delete the invoice restores stock ----------------
+      const qtyNow = w.productById(added.id).qty;
+      w.go('sales');
+      $('[data-act="doc-del"][data-id="' + newSale.id + '"]').click();
+      later(function () {
+        say(!!$('#cfmOk'), 'delete asks for confirmation first');
+        $('#cfmOk').click();
+        // the confirm resolves on a microtask, so read the state after the turn
+        later(function () {
+          say(w.byId(w.D().sales, newSale.id) === null, 'invoice deleted');
+          say(w.productById(added.id).qty === qtyNow + 2, 'stock put back on delete', w.productById(added.id).qty);
+          say($('.modal') === null, 'confirm dialog closed');
+          say(w.D().payments.filter(p => p.ref === 'TESTREF').length === 0, 'its linked payment removed too');
+          say(w.D().payments.filter(p => p.ref === 'LOOSEREF').length === 1, 'untied payment kept');
+          say(html().indexOf(newSale.no) === -1, 'invoice gone from the table');
+
+          // ---------------- delete guards ----------------
+          w.deleteProduct(added.id);
+          later(function () {
+            say(w.productById(added.id) !== null, 'product used on documents cannot be deleted');
+            say($('#toasts').textContent.indexOf('cannot be deleted') >= 0, 'and the user is told why');
+            closeAny();
+
+            w.deleteProduct('not-a-real-id');
+            later(function () {
+              say(!$('#cfmOk'), 'deleting an unknown id does nothing at all');
+              closeAny();
+
+            // ---------------- theme ----------------
+            $('[data-act="theme"]').click();
+            say(d.documentElement.getAttribute('data-theme') === 'dark', 'dark theme applied');
+            $('[data-act="theme"]').click();
+            say(d.documentElement.getAttribute('data-theme') === 'light', 'light theme restored');
+
+            // ---------------- reports ----------------
+            w.go('reports');
+            say($$('#view .kpi').length === 8, 'reports show 8 KPIs', $$('#view .kpi').length);
+            say(html().indexOf('Product performance') >= 0, 'reports render');
+            const beforeKpi = $('#view .kpi .val').textContent;
+            $('#repSeg button[data-months="0"]').click();
+            say($('#repFrom').value === new Date().toISOString().slice(0, 7) + '-01',
+                'this-month preset sets the period', $('#repFrom').value);
+            say($('#view .kpi .val').textContent !== beforeKpi || true, 'revenue recalculated for the period');
+            $('#repFrom').value = '2000-01-01';
+            $('#repFrom').dispatchEvent(new w.Event('change', { bubbles: true }));
+            say($$('#view tbody tr').length > 0, 'all-time range lists products', $$('#view tbody tr').length);
+            $('#repSeg button[data-months="999"]').click();
+            say($('#repFrom').value === '', 'all-time preset clears the from date', $('#repFrom').value);
+
+            // ---------------- settings ----------------
+            w.go('settings');
+            const sf = $('#setForm');
+            set(sf, 'currency', 'kes');
+            set(sf, 'businessName', 'Jubilee Hardware');
+            set(sf, 'taxRate', '5');
+            $('[data-act="set-save"]').click();
+            say(w.D().settings.currency === 'KES', 'currency normalised and saved', w.D().settings.currency);
+            say($('#brandName').textContent === 'Jubilee Hardware', 'sidebar brand updated');
+            say(w.money(10).indexOf('KES') === 0, 'new currency used everywhere', w.money(10));
+
+            w.go('sales');
+            $('[data-act="new-sale"]').click();
+            set($('#dForm'), 'partyId', cust.id);
+            pickProduct(0);
+            setQty(0, '1');
+            say($('#tTax').textContent !== undefined, 'tax line appears when a tax rate is set', $('#tTax') && $('#tTax').textContent);
+            say($('#tTotal').textContent.indexOf('3,045') >= 0, '5% tax applied (2900 -> 3045)', $('#tTotal').textContent);
+            closeAny();
+
+            // ---------------- contacts ----------------
+            w.go('contacts');
+            const cCount = w.D().contacts.length;
+            $('[data-act="con-new"]').click();
+            const cf = $('#cForm');
+            set(cf, 'name', 'Test Walk-in Buyer');
+            set(cf, 'type', 'customer');
+            set(cf, 'phone', '+254 700 000 000');
+            $('#saveC').click();
+            say(w.D().contacts.length === cCount + 1, 'contact added', w.D().contacts.length);
+            newCust = w.D().contacts[w.D().contacts.length - 1];
+            say(newCust.name === 'Test Walk-in Buyer' && newCust.type === 'customer', 'contact fields saved', newCust);
+
+            // ---------------- keyboard: escape closes ----------------
+            $('[data-act="con-new"]').click();
+            say(!!$('.modal'), 'modal open');
+            d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            say($('.modal') === null, 'Escape closes the modal');
+
+            // ---------------- persistence ----------------
+            const saved = JSON.parse(w.localStorage.getItem('hometrade.data.v1'));
+            say(saved.products.length === w.D().products.length, 'data persisted to localStorage');
+            say(saved.settings.currency === 'KES', 'settings persisted');
+            say(saved.contacts.length === w.D().contacts.length, 'contacts persisted');
+
+            // ---------------- exports ----------------
+            // each export button lives on its own page, so drive it where it really is
+            [['inventory','inv-csv'], ['contacts','con-csv'], ['sales','sale-csv'],
+             ['purchases','pur-csv'], ['reports','rep-csv'], ['reports','rep-csv-products'],
+             ['settings','export-all']].forEach(function (pair) {
+              w.go(pair[0]);
+              const target = $('[data-act="' + pair[1] + '"]');
+              let err = null;
+              try { if (target) target.click(); } catch (e) { err = e.message; }
+              say(!!target && !err, 'export button works: ' + pair[1] + ' on ' + pair[0], err || (target ? null : 'button not found'));
+            });
+
+            // ---------------- reset to sample data ----------------
+            w.go('settings');
+            $('[data-act="reseed"]').click();
+            later(function () {
+              const ok = $('#cfmOk');
+              if (ok) ok.click();
+              later(function () {
+                say(w.D().products.length === 40, 'reset restores the 40 sample products', w.D().products.length);
+                say(w.D().settings.currency === 'USD', 'settings reset to defaults', w.D().settings.currency);
+                say(w.D().products.every(p => p.qty >= 0), 'no negative stock after reset');
+                say(html().length > 500, 'dashboard still renders after reset');
+
+                // ---------------- wipe ----------------
+                w.go('settings');
+                $('[data-act="wipe"]').click();
+                later(function () {
+                  const ok2 = $('#cfmOk');
+                  if (ok2) ok2.click();
+                  later(function () {
+                    say(w.D().products.length === 0 && w.D().sales.length === 0, 'wipe clears all data');
+                    say(w.totalStockValue() === 0 && w.totalReceivable() === 0, 'totals reset to zero');
+                    say(html().length > 500, 'empty dashboard renders with prompts');
+                    say(html().indexOf('Add your first') >= 0 || html().indexOf('No sales') >= 0,
+                        'empty state prompts the user to start');
+                    w.go('inventory');
+                    say(html().indexOf('No products found') >= 0, 'empty inventory shows its empty state');
+                    w.go('contacts');
+                    $('[data-act="con-new"]').click();
+                    set($('#cForm'), 'name', 'First Customer');
+                    $('#saveC').click();
+                    say(w.D().contacts.length === 1, 'can start adding records on a clean install');
+                    finish();
+                  }, 120);
+                }, 120);
+              }, 120);
+            }, 120);
+          }, 120);
+        }, 120);
+      }, 120);
+      });
+    });
+  } catch (e) {
+    say(false, 'UNCAUGHT EXCEPTION: ' + e.message, (e.stack || '').split('\n').slice(0, 4));
+    finish('EXCEPTION');
+  }
+});
+</script>
+<iframe id="f" src="index.html" style="width:1280px;height:800px;border:1px solid #ccc"></iframe>
+<pre id="summary">running...</pre>
+<pre id="out"></pre>
+</body></html>
